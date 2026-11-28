@@ -66,7 +66,7 @@ const DETAIL_NAMES = {
   today_energy_export: ["Віддано сьогодні", "Отдано сегодня", "Exported today"],
   total_energy_import: ["Всього куплено", "Всего куплено", "Total bought"],
   total_energy_export: ["Всього віддано", "Всего отдано", "Total exported"],
-  battery_capacity: ["Ємність", "Ёмкость", "Capacity"],
+  battery_capacity: ["Розрахункова ємність", "Расчётная ёмкость", "Estimated capacity"],
   battery_state: ["Стан", "Состояние", "State"],
   battery_voltage: ["Напруга", "Напряжение", "Voltage"],
   battery_current: ["Струм", "Ток", "Current"],
@@ -293,7 +293,7 @@ class DeyeEnergyCard extends HTMLElement {
       rows.push(`<div class="trow${isAct ? " act" : ""}">
         <span>${isAct ? "▸" : ""}${i}</span>
         <div><div><span${attr("time", `program_${i}_time`)}>${e(times[i - 1].txt)}</span>–<span${attr("time", `program_${nxt}_time`)}>${e(times[nxt - 1].txt)}</span></div>
-          <div class="ts"><span${attr("number", `program_${i}_power`)}>${e(num("number", `program_${i}_power`, 0))}</span> · <span${attr("number", `program_${i}_voltage`)}>${e(num("number", `program_${i}_voltage`, 0))}</span></div></div>
+          <div class="ts"><span${attr("number", `program_${i}_power`)}>${e(num("number", `program_${i}_power`, 0))}</span></div></div>
         <span${attr("number", `program_${i}_soc`)}>${e(num("number", `program_${i}_soc`, 0))}</span>
         <span class="tch"${attr("select", `program_${i}_charging`)}>${chargeCell(i)}</span>
       </div>`);
