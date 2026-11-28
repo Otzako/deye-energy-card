@@ -1,10 +1,7 @@
 const DEFAULTS = {
   battery_soc: "sensor.deye_battery",
   battery_power: "sensor.deye_battery_power",
-  battery_capacity: "sensor.deye_battery_capacity",
   grid_status: "binary_sensor.deye_grid",
-  grid_voltage: "sensor.deye_grid_l1_voltage",
-  grid_current: "sensor.deye_grid_l1_current",
   pv_power: "sensor.deye_pv_power",
   load_power: "sensor.deye_load_power",
   grid_power: "sensor.deye_grid_power",
@@ -16,6 +13,8 @@ const DEFAULTS = {
 const I18N = {
   uk: {
     capacity: "Ємність",
+    touMode: "Режим", touPeriod: "Період", touCharge: "Заряд", touOk: "Розклад коректний",
+    touBad: "Перевірте час початку періодів", touOff: "TOU вимкнено", gridCurrent: "Струм заряду від мережі", chargeGrid: "Мережа",
     idleSub: "Без струму", chargeSub: "Іде заряд", dischargeSub: "Іде розряд",
     gridOn: "Мережа є", gridOff: "Мережі немає",
     pv: "Вироблення", load: "Споживання", grid: "Мережа", bat: "Батарея",
@@ -23,6 +22,8 @@ const I18N = {
   },
   ru: {
     capacity: "Ёмкость",
+    touMode: "Режим", touPeriod: "Период", touCharge: "Заряд", touOk: "Расписание корректно",
+    touBad: "Проверьте время начала периодов", touOff: "TOU выключено", gridCurrent: "Ток заряда от сети", chargeGrid: "Сеть",
     idleSub: "Без тока", chargeSub: "Идёт заряд", dischargeSub: "Идёт разряд",
     gridOn: "Сеть есть", gridOff: "Сети нет",
     pv: "Выработка", load: "Потребление", grid: "Сеть", bat: "Батарея",
@@ -30,6 +31,8 @@ const I18N = {
   },
   en: {
     capacity: "Capacity",
+    touMode: "Mode", touPeriod: "Period", touCharge: "Charge", touOk: "Schedule is valid",
+    touBad: "Check period start times", touOff: "TOU disabled", gridCurrent: "Grid charge current", chargeGrid: "Grid",
     idleSub: "Idle", chargeSub: "Charging", dischargeSub: "Discharging",
     gridOn: "Grid on", gridOff: "Grid off",
     pv: "Solar", load: "Load", grid: "Grid", bat: "Battery",
@@ -41,7 +44,7 @@ const DETAILS = {
   pv: ["pv1_power", "pv1_voltage", "pv1_current", "pv2_power", "pv2_voltage", "pv2_current", "total_production"],
   load: ["load_l1_voltage", "load_l1_current", "load_frequency", "total_load_consumption"],
   grid: ["grid_l1_voltage", "grid_l1_current", "grid_frequency", "today_energy_export", "total_energy_import", "total_energy_export"],
-  battery: ["battery_state", "battery_voltage", "battery_current", "battery_temperature",
+  battery: ["battery_capacity", "battery_state", "battery_voltage", "battery_current", "battery_temperature",
     "today_battery_charge", "today_battery_discharge", "total_battery_charge", "total_battery_discharge"],
 };
 
@@ -63,6 +66,7 @@ const DETAIL_NAMES = {
   today_energy_export: ["Віддано сьогодні", "Отдано сегодня", "Exported today"],
   total_energy_import: ["Всього куплено", "Всего куплено", "Total bought"],
   total_energy_export: ["Всього віддано", "Всего отдано", "Total exported"],
+  battery_capacity: ["Ємність", "Ёмкость", "Capacity"],
   battery_state: ["Стан", "Состояние", "State"],
   battery_voltage: ["Напруга", "Напряжение", "Voltage"],
   battery_current: ["Струм", "Ток", "Current"],
@@ -209,6 +213,103 @@ class DeyeEnergyCard extends HTMLElement {
     return isNaN(n) || n <= 0 ? null : n;
   }
 
+  _touAvailable() {
+    const pfx = this._prefix();
+    return pfx !== null && !!this._hass.states[`time.${pfx}program_1_time`];
+  }
+
+  _toMin(state) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(state));
+    return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+  }
+
+  _touValid(mins) {
+    if (mins.some((m) => m === null)) return null;
+    let down = 0;
+    for (let i = 0; i < mins.length; i++) {
+      const a = mins[i], b = mins[(i + 1) % mins.length];
+      if (a === b) return false;
+      if (b < a) down++;
+    }
+    return down === 1;
+  }
+
+  _touActive(mins, now) {
+    for (let i = 0; i < mins.length; i++) {
+      const s = mins[i], e = mins[(i + 1) % mins.length];
+      if (s < e ? now >= s && now < e : now >= s || now < e) return i;
+    }
+    return -1;
+  }
+
+  _touHtml(L) {
+    const h = this._hass;
+    const pfx = this._prefix();
+    const e = (v) => this._esc(v);
+    const id = (dom, name) => `${dom}.${pfx}${name}`;
+    const get = (dom, name) => h.states[id(dom, name)] || null;
+    const attr = (dom, name) => (get(dom, name) ? ` data-entity="${e(id(dom, name))}"` : "");
+    const num = (dom, name, digits) => {
+      const st = get(dom, name);
+      if (!st || st.state === "unavailable" || st.state === "unknown") return "—";
+      const n = parseFloat(st.state);
+      return isNaN(n) ? st.state : this._fmtNum(n, st.attributes.unit_of_measurement, digits);
+    };
+    const fmtState = (st) => (typeof h.formatEntityState === "function" ? h.formatEntityState(st) : st.state);
+
+    const times = [];
+    for (let i = 1; i <= 6; i++) {
+      const st = get("time", `program_${i}_time`);
+      const ok = st && st.state !== "unavailable" && st.state !== "unknown";
+      times.push({ txt: ok ? String(st.state).slice(0, 5) : "—", min: ok ? this._toMin(st.state) : null });
+    }
+    const mins = times.map((t) => t.min);
+    const valid = this._touValid(mins);
+    const d = new Date();
+    const active = valid ? this._touActive(mins, d.getHours() * 60 + d.getMinutes()) : -1;
+
+    let modeHtml = "";
+    const modeS = get("select", "time_of_use");
+    if (modeS) {
+      const low = String(modeS.state).toLowerCase();
+      const off = low === "disabled" || low === "off";
+      const label = off ? L.touOff : `${L.touMode}: ${fmtState(modeS)}`;
+      modeHtml = `<div class="tou-mode"${attr("select", "time_of_use")}><span class="dot" style="background:${off ? this._heat(1) : this._heat(0)}"></span><span>${e(label)}</span></div>`;
+    }
+
+    const chargeCell = (i) => {
+      const st = get("select", `program_${i}_charging`);
+      if (!st || st.state === "unavailable" || st.state === "unknown") return "—";
+      const low = String(st.state).toLowerCase();
+      if (low === "disabled") return "—";
+      if (low === "grid") return `<span class="dot" style="background:${this._heat(0)}"></span>${e(L.chargeGrid)}`;
+      return e(fmtState(st));
+    };
+
+    const rows = [`<div class="trow th"><span>№</span><span>${e(L.touPeriod)}</span><span>SOC</span><span>${e(L.touCharge)}</span></div>`];
+    for (let i = 1; i <= 6; i++) {
+      const nxt = (i % 6) + 1;
+      const isAct = i - 1 === active;
+      rows.push(`<div class="trow${isAct ? " act" : ""}">
+        <span>${isAct ? "▸" : ""}${i}</span>
+        <div><div><span${attr("time", `program_${i}_time`)}>${e(times[i - 1].txt)}</span>–<span${attr("time", `program_${nxt}_time`)}>${e(times[nxt - 1].txt)}</span></div>
+          <div class="ts"><span${attr("number", `program_${i}_power`)}>${e(num("number", `program_${i}_power`, 0))}</span> · <span${attr("number", `program_${i}_voltage`)}>${e(num("number", `program_${i}_voltage`, 0))}</span></div></div>
+        <span${attr("number", `program_${i}_soc`)}>${e(num("number", `program_${i}_soc`, 0))}</span>
+        <span class="tch"${attr("select", `program_${i}_charging`)}>${chargeCell(i)}</span>
+      </div>`);
+    }
+
+    let foot = "";
+    if (valid !== null) {
+      foot = `<div class="tou-foot"><span class="dot" style="background:${valid ? this._heat(0) : this._heat(1)}"></span><span>${e(valid ? L.touOk : L.touBad)}</span></div>`;
+    }
+    let extra = "";
+    if (get("number", "battery_grid_charging_current")) {
+      extra = `<div class="tou-extra"${attr("number", "battery_grid_charging_current")}><span>${e(L.gridCurrent)}</span><span class="dval">${e(num("number", "battery_grid_charging_current", 0))}</span></div>`;
+    }
+    return `<div class="tou">${modeHtml}${rows.join("")}${foot}${extra}</div>`;
+  }
+
   _prefix() {
     const c = this._c || {};
     for (const key of ["pv_power", "load_power", "grid_power", "battery_power"]) {
@@ -270,7 +371,6 @@ class DeyeEnergyCard extends HTMLElement {
       : { charge: "#4caf50", discharge: "#ff9800", idle: "" }[mode];
     const barColor = soc === null ? "transparent" : soc >= 50 ? "#4caf50" : soc >= 20 ? "#ff9800" : "#e53935";
     const pct = soc === null ? 0 : Math.max(0, Math.min(100, soc));
-    const cap = c.battery_capacity ? `${L.capacity} ${this._fmt("battery_capacity", 1)}` : "";
 
     const pvp = this._num("pv_power");
     const pvThr = c.pv_threshold === undefined || c.pv_threshold === "" || isNaN(parseFloat(c.pv_threshold)) ? 5 : parseFloat(c.pv_threshold);
@@ -289,22 +389,21 @@ class DeyeEnergyCard extends HTMLElement {
     const loadLimit = this._limit(c.load_limit);
     const loadAccent = lp !== null && loadLimit ? this._heat(lp / loadLimit) : "";
 
-    let gridRow = "";
+    const touAvail = this._touAvailable();
+    const touOpen = this._open === "tou";
+    let statusHtml = "";
     const gs = this._st("grid_status");
     if (gs) {
       const known = gs.state === "on" || gs.state === "off";
       const on = gs.state === "on";
-      const dot = !known ? "var(--secondary-text-color)" : on ? "#4caf50" : "#e53935";
-      const extra = [
-        this._rel(gs.last_changed),
-        on && c.grid_voltage ? this._fmt("grid_voltage", 0) : "",
-        on && c.grid_current ? this._fmt("grid_current", 2) : "",
-      ].filter(Boolean).join(" · ");
-      gridRow = `<div class="grid-row" data-entity="${e(c.grid_status)}">
-        <span class="dot" style="background:${dot}"></span>
-        <span>${known ? (on ? L.gridOn : L.gridOff) : "—"}</span>
-        <span class="muted">· ${e(extra)}</span></div>`;
+      const dot = !known ? "var(--secondary-text-color)" : on ? this._heat(0) : this._heat(1);
+      statusHtml = `<span class="stat" data-entity="${e(c.grid_status)}"><span class="dot" style="background:${dot}"></span><span>${known ? (on ? L.gridOn : L.gridOff) : "—"}</span><span class="muted">· ${e(this._rel(gs.last_changed))}</span></span>`;
     }
+    const touBtn = touAvail
+      ? `<button class="tou-btn${touOpen ? " on" : ""}" data-toggle="tou" aria-expanded="${touOpen}">TOU<ha-icon icon="${touOpen ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon></button>`
+      : "";
+    const gridRow = statusHtml || touBtn ? `<div class="grid-row">${statusHtml}${touBtn}</div>` : "";
+    const touBlock = touAvail && touOpen ? this._touHtml(L) : "";
 
     const tileDefs = [
       ["pv_power", c.name_pv || L.pv, "mdi:solar-power",
@@ -340,8 +439,6 @@ class DeyeEnergyCard extends HTMLElement {
     const tiles = parts.join("");
 
     const batEntity = c.battery_soc ? ` data-entity="${e(c.battery_soc)}"` : "";
-    const capEntity = c.battery_capacity ? ` data-entity="${e(c.battery_capacity)}"` : "";
-    const capHtml = cap ? `<div class="cap"${capEntity}>${e(cap)}</div>` : "";
     const pctText = soc === null ? "—" : Math.round(soc) + "%";
 
     const html = `
@@ -356,13 +453,32 @@ class DeyeEnergyCard extends HTMLElement {
         .fill { position: absolute; left: 0; top: 0; bottom: 0; }
         .inside { position: absolute; inset: 0; display: flex; flex-direction: column;
                   align-items: center; justify-content: center; pointer-events: none; }
-        .pct { font-size: 24px; font-weight: 500; line-height: 1.2; }
+        .pct { font-size: 30px; font-weight: 500; line-height: 1.2; }
         .cap { font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--primary-text-color) 85%, transparent); pointer-events: auto; cursor: pointer; }
         .nub { width: 5px; height: 22px; margin-left: 2px; border-radius: 0 3px 3px 0;
                background: color-mix(in srgb, var(--primary-text-color) 35%, transparent); }
         .lb { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--secondary-text-color); }
         .lb ha-icon { --mdc-icon-size: 14px; }
-        .grid-row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 12px; flex-wrap: wrap; cursor: pointer; }
+        .grid-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+        .stat { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; flex-wrap: wrap; min-width: 0; }
+        .tou-btn { all: unset; cursor: pointer; display: flex; align-items: center; gap: 2px; margin-left: auto;
+                   padding: 3px 6px 3px 12px; border-radius: 14px; font-size: 13px; font-weight: 500;
+                   color: var(--secondary-text-color);
+                   background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+        .tou-btn.on { color: var(--primary-text-color); }
+        .tou-btn ha-icon { --mdc-icon-size: 18px; }
+        .tou { border-radius: 8px; padding: 6px 8px; margin-bottom: 12px;
+               background: color-mix(in srgb, var(--primary-text-color) 4%, transparent); }
+        .tou [data-entity] { cursor: pointer; }
+        .tou-mode, .tou-foot, .tou-extra { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 4px; }
+        .tou-extra { justify-content: space-between; border-top: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+        .trow { display: grid; grid-template-columns: 24px minmax(0, 1fr) 46px 64px; gap: 8px; align-items: center;
+                padding: 6px 4px; font-size: 13px; border-top: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+        .trow.th { font-size: 11px; color: var(--secondary-text-color); border-top: none; padding-top: 2px; padding-bottom: 2px; }
+        .trow.act { background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); border-radius: 6px; font-weight: 600; }
+        .ts { font-size: 11px; font-weight: 400; color: var(--secondary-text-color); }
+        .tch { display: flex; align-items: center; gap: 5px; }
+        .tch .dot { width: 7px; height: 7px; }
         .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
         .muted, .s { color: var(--secondary-text-color); }
         .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -390,12 +506,11 @@ class DeyeEnergyCard extends HTMLElement {
             <div class="fill" style="width:${pct}%;background:color-mix(in srgb, ${barColor} 65%, transparent)"></div>
             <div class="inside">
               <div class="pct">${pctText}</div>
-              ${capHtml}
             </div>
           </div>
           <div class="nub"></div>
         </div>
-        ${gridRow}
+        ${gridRow}${touBlock}
         <div class="tiles">${tiles}</div>
       </ha-card>`;
 
@@ -422,8 +537,8 @@ class DeyeEnergyCardEditor extends HTMLElement {
     const txt = (name) => ({ name, selector: { text: {} } });
     const num = (name) => ({ name, selector: { number: { min: 0, mode: "box", unit_of_measurement: "W" } } });
     return [
-      ent("battery_soc", "sensor"), ent("battery_power", "sensor"), ent("battery_capacity", "sensor"),
-      ent("grid_status", "binary_sensor"), ent("grid_voltage", "sensor"), ent("grid_current", "sensor"),
+      ent("battery_soc", "sensor"), ent("battery_power", "sensor"),
+      ent("grid_status", "binary_sensor"),
       ent("pv_power", "sensor"), ent("load_power", "sensor"), ent("grid_power", "sensor"),
       ent("today_production", "sensor"), ent("today_load", "sensor"), ent("today_import", "sensor"),
       txt("name_pv"), txt("name_load"), txt("name_grid"), txt("name_battery"),
