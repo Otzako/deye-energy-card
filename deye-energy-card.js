@@ -596,13 +596,19 @@ const CHART_I18N = {
   en: { title: "Power profile", loading: "Loading…", noData: "No data for this day", error: "Error", prev: "Previous day", next: "Next day" },
 };
 
-const CHART_LABELS = { title: ["Заголовок", "Заголовок", "Title"] };
+const CHART_LABELS = {
+  title: ["Заголовок", "Заголовок", "Title"],
+  name_pv: ["Назва лінії: вироблення", "Название линии: выработка", "Line name: solar"],
+  name_grid: ["Назва лінії: мережа", "Название линии: сеть", "Line name: grid"],
+  name_load: ["Назва лінії: споживання", "Название линии: потребление", "Line name: load"],
+  name_soc: ["Назва лінії: заряд батареї", "Название линии: заряд батареи", "Line name: battery level"],
+};
 
 const CHART_STEP = 5 * 60 * 1000;
 const CHART_DAY = 24 * 3600 * 1000;
 const CHART_W = 400;
-const CHART_H = 230;
-const CHART_M = { l: 38, r: 34, t: 10, b: 24 };
+const CHART_H = 160;
+const CHART_M = { l: 38, r: 34, t: 20, b: 22 };
 
 function chartBuckets(points, startMs, endMs, step) {
   const n = Math.max(0, Math.ceil((endMs - startMs) / step));
@@ -643,11 +649,13 @@ function chartScale(values) {
   }
   const step = chartNiceStep(max);
   const yMax = Math.ceil(max / step - 1e-9) * step;
-  const yMin = min < 0 ? Math.floor(min / step + 1e-9) * step : -step / 2;
+  const negative = min < -0.03;
+  const yMin = negative ? Math.floor(min / 0.5 + 1e-9) * 0.5 : -step * 0.08;
   const ticks = [];
   for (let t = Math.ceil(yMin / step - 1e-9) * step; t <= yMax + 1e-9; t += step) {
     ticks.push(Math.abs(t) < 1e-9 ? 0 : +t.toFixed(4));
   }
+  if (negative && ticks[0] > yMin + 1e-9) ticks.unshift(+yMin.toFixed(4));
   return { yMin, yMax, ticks };
 }
 
@@ -794,7 +802,10 @@ class DeyePowerChartCard extends HTMLElement {
     const start = this._dayStart();
     const startMs = start.getTime();
     const title = this._c.title !== undefined ? this._c.title : L.title;
-    const names = { pv: L.pv, grid: L.grid, load: L.load, soc: "SOC" };
+    const names = {
+      pv: this._c.name_pv || L.pv, grid: this._c.name_grid || L.grid,
+      load: this._c.name_load || L.load, soc: this._c.name_soc || "SOC",
+    };
     const dateLabel = new Intl.DateTimeFormat(this._loc(), { day: "2-digit", month: "2-digit", year: "numeric" }).format(start);
 
     const data = this._data;
@@ -816,13 +827,13 @@ class DeyePowerChartCard extends HTMLElement {
       const y = yL(t).toFixed(1);
       grid += `<line class="gl" x1="${M.l}" x2="${M.l + plotW}" y1="${y}" y2="${y}"/><text class="ax" x="${M.l - 6}" y="${(+y + 3.5).toFixed(1)}" text-anchor="end">${nf.format(t)}</text>`;
     }
-    grid += `<text class="ax" x="${M.l - 6}" y="${M.t - 2}" text-anchor="end">kW</text>`;
+    grid += `<text class="ax" x="${M.l - 6}" y="9" text-anchor="end">kW</text>`;
     const socOn = visible.some((s) => s.pct);
     if (socOn) {
       for (const p of [0, 25, 50, 75, 100]) {
         grid += `<text class="ax" x="${M.l + plotW + 6}" y="${(yR(p) + 3.5).toFixed(1)}" text-anchor="start">${p}</text>`;
       }
-      grid += `<text class="ax" x="${M.l + plotW + 6}" y="${M.t - 2}" text-anchor="start">%</text>`;
+      grid += `<text class="ax" x="${M.l + plotW + 6}" y="9" text-anchor="start">%</text>`;
     }
     for (let h = 0; h < 24; h += 3) {
       const x = (M.l + (h / 24) * plotW).toFixed(1);
@@ -1001,6 +1012,8 @@ class DeyePowerChartCardEditor extends HTMLElement {
       this._form.schema = [
         ent("pv_power"), ent("grid_power"), ent("load_power"), ent("battery_soc"),
         { name: "title", selector: { text: {} } },
+        { name: "name_pv", selector: { text: {} } }, { name: "name_grid", selector: { text: {} } },
+        { name: "name_load", selector: { text: {} } }, { name: "name_soc", selector: { text: {} } },
       ];
       this._form.computeLabel = (s) => {
         const i = ["uk", "ru", "en"].indexOf(((this._hass.locale && this._hass.locale.language) || this._hass.language || "en").slice(0, 2));
