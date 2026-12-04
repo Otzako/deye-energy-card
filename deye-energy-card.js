@@ -591,9 +591,9 @@ const CHART_SERIES = [
 ];
 
 const CHART_I18N = {
-  uk: { title: "Профіль потужності", loading: "Завантаження…", noData: "Немає даних за цей день", error: "Помилка", prev: "Попередній день", next: "Наступний день" },
-  ru: { title: "Профиль мощности", loading: "Загрузка…", noData: "Нет данных за этот день", error: "Ошибка", prev: "Предыдущий день", next: "Следующий день" },
-  en: { title: "Power profile", loading: "Loading…", noData: "No data for this day", error: "Error", prev: "Previous day", next: "Next day" },
+  uk: { title: "Профіль потужності", loading: "Завантаження…", noData: "Немає даних за цей день", error: "Помилка", zoomOut: "Показати весь день", prev: "Попередній день", next: "Наступний день" },
+  ru: { title: "Профиль мощности", loading: "Загрузка…", noData: "Нет данных за этот день", error: "Ошибка", zoomOut: "Показать весь день", prev: "Предыдущий день", next: "Следующий день" },
+  en: { title: "Power profile", loading: "Loading…", noData: "No data for this day", error: "Error", zoomOut: "Show the whole day", prev: "Previous day", next: "Next day" },
 };
 
 const CHART_LABELS = {
@@ -659,6 +659,12 @@ function chartScale(values) {
   return { yMin, yMax, ticks };
 }
 
+function chartTickStepMin(windowMs) {
+  const m = windowMs / 60000;
+  for (const s of [1, 2, 5, 10, 15, 30, 60, 120, 180]) if (m / s <= 7) return s;
+  return 180;
+}
+
 class DeyePowerChartCard extends HTMLElement {
   constructor() {
     super();
@@ -670,6 +676,9 @@ class DeyePowerChartCard extends HTMLElement {
     this._loading = false;
     this._data = null;
     this._err = null;
+    this._win = null;
+    this._tap = null;
+    this._drag = false;
   }
 
   setConfig(config) {
@@ -684,7 +693,7 @@ class DeyePowerChartCard extends HTMLElement {
 
   connectedCallback() {
     this._timer = setInterval(() => {
-      if (this._off === 0 && this._hass) this._load(true);
+      if (this._off === 0 && this._hass && !this._drag) this._load(true);
     }, 300000);
   }
 
@@ -730,6 +739,12 @@ class DeyePowerChartCard extends HTMLElement {
     return s;
   }
 
+  _hm(ms, withSec) {
+    const t = new Date(ms);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(t.getHours())}:${p(t.getMinutes())}${withSec ? ":" + p(t.getSeconds()) : ""}`;
+  }
+
   async _load(silent) {
     if (!this._hass || !this._c) return;
     const seq = ++this._seq;
@@ -758,14 +773,18 @@ class DeyePowerChartCard extends HTMLElement {
         }).sort((a, b) => a.t - b.t);
       }
       const buckets = {};
+      const raw = {};
       for (const s of CHART_SERIES) {
         const id = this._c[s.cfg];
         let factor = 1;
         if (!s.pct && id && this._hass.states[id] && this._hass.states[id].attributes.unit_of_measurement === "kW") factor = 1000;
-        const pts = (byId[id] || []).map((p) => ({ t: p.t, v: p.v === null ? null : p.v * factor }));
-        buckets[s.key] = chartBuckets(pts, start.getTime(), to.getTime(), CHART_STEP);
+        raw[s.key] = (byId[id] || []).map((p) => ({ t: p.t, v: p.v === null ? null : p.v * factor }));
+        buckets[s.key] = chartBuckets(raw[s.key], start.getTime(), to.getTime(), CHART_STEP);
       }
-      this._data = { startMs: start.getTime(), n: Math.max(...CHART_SERIES.map((s) => buckets[s.key].length)), buckets };
+      this._data = {
+        startMs: start.getTime(), toMs: to.getTime(), raw, buckets,
+        n: Math.max(...CHART_SERIES.map((s) => buckets[s.key].length)),
+      };
       this._err = null;
       this._loaded = true;
     } catch (err) {
@@ -784,42 +803,108 @@ class DeyePowerChartCard extends HTMLElement {
     return pct ? `${nf.format(v)}%` : `${nf.format(v / 1000)} kW`;
   }
 
-  _idxAt(relX) {
-    const n = this._view ? this._view.n : 0;
-    if (!n) return -1;
-    const plotW = CHART_W - CHART_M.l - CHART_M.r;
-    const k = Math.floor(((relX - CHART_M.l) / plotW) * (CHART_DAY / CHART_STEP));
-    return k < 0 || k >= n ? -1 : k;
+  /* ---- zoom window ---- */
+
+  _zoomLen() {
+    const m = parseFloat(this._c && this._c.zoom_minutes);
+    return (m > 0 ? m : 60) * 60000;
   }
 
-  _render() {
-    if (!this._c) return;
+  _clampT0(t0, len) {
+    const dayMs = this._dayStart().getTime();
+    const limit = this._data ? Math.min(dayMs + CHART_DAY, this._data.toMs) : dayMs + CHART_DAY;
+    const maxT0 = Math.max(dayMs, limit - len);
+    return Math.max(dayMs, Math.min(maxT0, t0));
+  }
+
+  _toggleZoom(relX) {
+    if (this._win) {
+      this._win = null;
+    } else {
+      if (!this._data) return;
+      const plotW = CHART_W - CHART_M.l - CHART_M.r;
+      const dayMs = this._dayStart().getTime();
+      const len = this._zoomLen();
+      const center = dayMs + ((relX - CHART_M.l) / plotW) * CHART_DAY;
+      this._win = { len, t0: this._clampT0(center - len / 2, len) };
+    }
+    this._render();
+  }
+
+  _setT0(t0) {
+    if (!this._win) return;
+    this._win.t0 = this._clampT0(t0, this._win.len);
+    if (this._raf) return;
+    const run = () => {
+      this._raf = null;
+      this._plot();
+      this._updateRange();
+    };
+    this._raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : setTimeout(run, 16);
+  }
+
+  _computeView() {
+    const data = this._data;
+    const dayMs = this._dayStart().getTime();
+    if (!this._win) {
+      return {
+        t0: dayMs, t1: dayMs + CHART_DAY, step: CHART_STEP,
+        n: data ? data.n : 0, buckets: data ? data.buckets : {},
+      };
+    }
+    const t0 = this._win.t0;
+    const t1 = t0 + this._win.len;
+    const step = Math.max(10000, Math.round(this._win.len / 120));
+    const buckets = {};
+    let n = 0;
+    if (data) {
+      const endMs = Math.min(t1, data.toMs);
+      for (const s of CHART_SERIES) {
+        buckets[s.key] = chartBuckets(data.raw[s.key], t0, endMs, step);
+        n = Math.max(n, buckets[s.key].length);
+      }
+    }
+    return { t0, t1, step, n, buckets };
+  }
+
+  _idxAt(relX) {
+    const v = this._view;
+    if (!v || !v.n) return -1;
+    const plotW = CHART_W - CHART_M.l - CHART_M.r;
+    const k = Math.floor(((relX - CHART_M.l) / plotW) * ((v.t1 - v.t0) / v.step));
+    return k < 0 || k >= v.n ? -1 : k;
+  }
+
+  /* ---- drawing ---- */
+
+  _names() {
     const L = this._L();
-    const e = (s) => this._esc(s);
-    const M = CHART_M;
-    const plotW = CHART_W - M.l - M.r;
-    const plotH = CHART_H - M.t - M.b;
-    const start = this._dayStart();
-    const startMs = start.getTime();
-    const title = this._c.title !== undefined ? this._c.title : L.title;
-    const names = {
+    return {
       pv: this._c.name_pv || L.pv, grid: this._c.name_grid || L.grid,
       load: this._c.name_load || L.load, soc: this._c.name_soc || "SOC",
     };
-    const dateLabel = new Intl.DateTimeFormat(this._loc(), { day: "2-digit", month: "2-digit", year: "numeric" }).format(start);
+  }
 
-    const data = this._data;
-    const n = data ? data.n : 0;
+  _plot() {
+    const g = this.shadowRoot.querySelector("g.plot");
+    if (!g) return;
+    const M = CHART_M;
+    const plotW = CHART_W - M.l - M.r;
+    const plotH = CHART_H - M.t - M.b;
+    const view = this._computeView();
+    const span = view.t1 - view.t0;
     const visible = CHART_SERIES.filter((s) => !this._hidden.has(s.key) && this._c[s.cfg]);
 
     const left = [];
-    if (data) {
-      for (const s of visible) if (!s.pct) for (const v of data.buckets[s.key]) if (v !== null) left.push(v / 1000);
+    for (const s of visible) {
+      if (s.pct) continue;
+      for (const v of view.buckets[s.key] || []) if (v !== null) left.push(v / 1000);
     }
     const sc = chartScale(left);
-    const xOf = (k) => M.l + ((k + 0.5) * CHART_STEP / CHART_DAY) * plotW;
+    const xOf = (k) => M.l + (((k + 0.5) * view.step) / span) * plotW;
     const yL = (kw) => M.t + ((sc.yMax - kw) / (sc.yMax - sc.yMin)) * plotH;
     const yR = (p) => M.t + (1 - p / 100) * plotH;
+    this._view = { ...view, xOf, yL, yR, visible };
 
     const nf = new Intl.NumberFormat(this._loc(), { maximumFractionDigits: 1 });
     let grid = "";
@@ -828,46 +913,67 @@ class DeyePowerChartCard extends HTMLElement {
       grid += `<line class="gl" x1="${M.l}" x2="${M.l + plotW}" y1="${y}" y2="${y}"/><text class="ax" x="${M.l - 6}" y="${(+y + 3.5).toFixed(1)}" text-anchor="end">${nf.format(t)}</text>`;
     }
     grid += `<text class="ax" x="${M.l - 6}" y="9" text-anchor="end">kW</text>`;
-    const socOn = visible.some((s) => s.pct);
-    if (socOn) {
+    if (visible.some((s) => s.pct)) {
       for (const p of [0, 25, 50, 75, 100]) {
         grid += `<text class="ax" x="${M.l + plotW + 6}" y="${(yR(p) + 3.5).toFixed(1)}" text-anchor="start">${p}</text>`;
       }
       grid += `<text class="ax" x="${M.l + plotW + 6}" y="9" text-anchor="start">%</text>`;
     }
-    for (let h = 0; h < 24; h += 3) {
-      const x = (M.l + (h / 24) * plotW).toFixed(1);
-      grid += `<line class="gl v" x1="${x}" x2="${x}" y1="${M.t}" y2="${M.t + plotH}"/><text class="ax" x="${x}" y="${CHART_H - 8}" text-anchor="middle">${String(h).padStart(2, "0")}:00</text>`;
+    const dayMs = this._dayStart().getTime();
+    const stepMs = chartTickStepMin(span) * 60000;
+    for (let t = dayMs + Math.ceil((view.t0 - dayMs) / stepMs) * stepMs; t < view.t1 - 1; t += stepMs) {
+      const x = (M.l + ((t - view.t0) / span) * plotW).toFixed(1);
+      grid += `<line class="gl v" x1="${x}" x2="${x}" y1="${M.t}" y2="${M.t + plotH}"/><text class="ax" x="${x}" y="${CHART_H - 8}" text-anchor="middle">${this._hm(t)}</text>`;
     }
 
     let paths = "";
-    const view = { n, xOf, yL, yR, startMs, visible };
-    if (data) {
-      for (const s of visible) {
-        const vals = data.buckets[s.key];
-        let d = "";
-        let pen = false;
-        vals.forEach((v, k) => {
-          if (v === null) { pen = false; return; }
-          const y = s.pct ? yR(v) : yL(v / 1000);
-          d += `${pen ? "L" : "M"}${xOf(k).toFixed(1)} ${y.toFixed(1)}`;
-          pen = true;
-        });
-        if (d) paths += `<path d="${d}" fill="none" stroke="${CHART_COLORS[s.key]}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
-      }
+    for (const s of visible) {
+      const vals = view.buckets[s.key] || [];
+      let d = "";
+      let pen = false;
+      vals.forEach((v, k) => {
+        if (v === null) { pen = false; return; }
+        const y = s.pct ? yR(v) : yL(v / 1000);
+        d += `${pen ? "L" : "M"}${xOf(k).toFixed(1)} ${y.toFixed(1)}`;
+        pen = true;
+      });
+      if (d) paths += `<path d="${d}" fill="none" stroke="${CHART_COLORS[s.key]}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
     }
-    this._view = view;
-
-    const hasAny = data && visible.some((s) => data.buckets[s.key].some((v) => v !== null));
-    let overlay = "";
-    if (this._loading) overlay = L.loading;
-    else if (this._err) overlay = `${L.error}: ${this._err}`;
-    else if (data && !hasAny) overlay = L.noData;
-
     const markers = visible.map((s) => `<circle class="mk" data-k="${s.key}" r="3.5" fill="${CHART_COLORS[s.key]}" stroke="var(--card-background-color, #fff)" stroke-width="1.5" style="display:none"/>`).join("");
+    g.innerHTML = `${grid}${paths}<line class="cross" y1="${M.t}" y2="${M.t + plotH}" style="display:none"/>${markers}`;
+
+    const ov = this.shadowRoot.querySelector(".ov");
+    if (ov) {
+      const hasAny = this._data && visible.some((s) => (view.buckets[s.key] || []).some((v) => v !== null));
+      const L = this._L();
+      let text = "";
+      if (this._loading) text = L.loading;
+      else if (this._err) text = `${L.error}: ${this._err}`;
+      else if (this._data && !hasAny) text = L.noData;
+      ov.textContent = text;
+      ov.style.display = text ? "flex" : "none";
+    }
+  }
+
+  _updateRange() {
+    const el = this.shadowRoot.querySelector(".zr");
+    if (el && this._win) el.textContent = `${this._hm(this._win.t0)}–${this._hm(this._win.t0 + this._win.len)}`;
+  }
+
+  _render() {
+    if (!this._c) return;
+    const L = this._L();
+    const e = (s) => this._esc(s);
+    const names = this._names();
+    const title = this._c.title !== undefined ? this._c.title : L.title;
+    const start = this._dayStart();
+    const dateLabel = new Intl.DateTimeFormat(this._loc(), { day: "2-digit", month: "2-digit", year: "numeric" }).format(start);
     const legend = CHART_SERIES.filter((s) => this._c[s.cfg]).map((s) =>
       `<span class="lg${this._hidden.has(s.key) ? " off" : ""}" data-k="${s.key}"><i style="background:${CHART_COLORS[s.key]}"></i>${e(names[s.key])}</span>`).join("");
     const today = this._off === 0;
+    const zoomBtn = this._win
+      ? `<button class="zm" data-zoom-out="1" aria-label="${e(L.zoomOut)}" title="${e(L.zoomOut)}"><ha-icon icon="mdi:magnify-minus-outline"></ha-icon><span class="zr"></span></button>`
+      : "";
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -881,13 +987,16 @@ class DeyePowerChartCard extends HTMLElement {
         .nav button[disabled] { opacity: 0.3; cursor: default; pointer-events: none; }
         .nav ha-icon { --mdc-icon-size: 20px; }
         .nav .dt { min-width: 84px; text-align: center; }
+        .nav .zm { align-items: center; gap: 4px; border-radius: 14px; padding: 3px 10px 3px 6px; margin-right: 6px; font-size: 12px;
+                   color: var(--primary-text-color); background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
         .lgs { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; font-size: 12px; }
         .lg { cursor: pointer; display: flex; align-items: center; gap: 5px; color: var(--primary-text-color); user-select: none; }
         .lg i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
         .lg.off { color: var(--secondary-text-color); text-decoration: line-through; }
         .lg.off i { opacity: 0.35; }
         .wrap { position: relative; }
-        svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
+        svg { display: block; width: 100%; height: auto; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+        .hit { cursor: ${this._win ? "grab" : "crosshair"}; }
         .gl { stroke: color-mix(in srgb, var(--primary-text-color) 12%, transparent); stroke-width: 0.6; }
         .gl.v { stroke-dasharray: 2 3; }
         .ax { fill: var(--secondary-text-color); font-size: 9.5px; }
@@ -896,13 +1005,14 @@ class DeyePowerChartCard extends HTMLElement {
                font-size: 12px; line-height: 1.5; white-space: nowrap; color: #fff; background: rgba(40, 40, 40, 0.92); }
         .tip b { font-weight: 600; }
         .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
-        .ov { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 13px;
+        .ov { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 13px;
               color: var(--secondary-text-color); pointer-events: none; }
       </style>
       <ha-card>
         <div class="top">
           ${title ? `<div class="title">${e(title)}</div>` : ""}
           <div class="nav">
+            ${zoomBtn}
             <button data-nav="-1" aria-label="${e(L.prev)}"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
             <span class="dt">${e(dateLabel)}</span>
             <button data-nav="1" aria-label="${e(L.next)}"${today ? " disabled" : ""}><ha-icon icon="mdi:chevron-right"></ha-icon></button>
@@ -911,27 +1021,71 @@ class DeyePowerChartCard extends HTMLElement {
         <div class="lgs">${legend}</div>
         <div class="wrap">
           <svg viewBox="0 0 ${CHART_W} ${CHART_H}" role="img" aria-label="${e(title || L.title)}">
-            ${grid}${paths}
-            <line class="cross" y1="${M.t}" y2="${M.t + plotH}" style="display:none"/>
-            ${markers}
-            <rect class="hit" x="${M.l}" y="${M.t}" width="${plotW}" height="${plotH}" fill="transparent"/>
+            <g class="plot"></g>
+            <rect class="hit" x="${CHART_M.l}" y="${CHART_M.t}" width="${CHART_W - CHART_M.l - CHART_M.r}" height="${CHART_H - CHART_M.t - CHART_M.b}" fill="transparent"/>
           </svg>
           <div class="tip"></div>
-          ${overlay ? `<div class="ov">${e(overlay)}</div>` : ""}
+          <div class="ov"></div>
         </div>
       </ha-card>`;
 
-    this._bind(L, names);
+    this._plot();
+    this._updateRange();
+    this._bind();
   }
 
-  _bind(L, names) {
+  /* ---- interaction ---- */
+
+  _hideTip() {
+    const r = this.shadowRoot;
+    const cross = r.querySelector(".cross");
+    const tip = r.querySelector(".tip");
+    if (cross) cross.style.display = "none";
+    if (tip) tip.style.display = "none";
+    r.querySelectorAll(".mk").forEach((m) => { m.style.display = "none"; });
+  }
+
+  _showTip(k) {
+    const r = this.shadowRoot;
+    const v = this._view;
+    const data = this._data;
+    if (!v || !data || k < 0 || k >= v.n) return this._hideTip();
+    const names = this._names();
+    const rows = [];
+    let any = false;
+    r.querySelectorAll(".mk").forEach((m) => {
+      const s = CHART_SERIES.find((x) => x.key === m.dataset.k);
+      const val = (v.buckets[s.key] || [])[k];
+      if (val === null || val === undefined) { m.style.display = "none"; return; }
+      any = true;
+      m.style.display = "";
+      m.setAttribute("cx", v.xOf(k).toFixed(1));
+      m.setAttribute("cy", (s.pct ? v.yR(val) : v.yL(val / 1000)).toFixed(1));
+      rows.push(`<div><i style="background:${CHART_COLORS[s.key]}"></i>${this._esc(names[s.key])}: ${this._esc(this._fmtVal(val, s.pct))}</div>`);
+    });
+    if (!any) return this._hideTip();
+    const x = v.xOf(k);
+    const cross = r.querySelector(".cross");
+    const tip = r.querySelector(".tip");
+    cross.setAttribute("x1", x.toFixed(1));
+    cross.setAttribute("x2", x.toFixed(1));
+    cross.style.display = "";
+    tip.innerHTML = `<b>${this._hm(v.t0 + k * v.step + v.step / 2, v.step < 60000)}</b>${rows.join("")}`;
+    tip.style.display = "block";
+    tip.style.left = `${((x / CHART_W) * 100).toFixed(1)}%`;
+    tip.style.transform = x > CHART_W * 0.55 ? "translateX(calc(-100% - 10px))" : "translateX(10px)";
+  }
+
+  _bind() {
     const root = this.shadowRoot;
+    const L = this._L();
     root.querySelectorAll("[data-nav]").forEach((b) =>
       b.addEventListener("click", () => {
         const next = Math.min(0, this._off + Number(b.dataset.nav));
         if (next === this._off) return;
         this._off = next;
         this._data = null;
+        this._win = null;
         this._load();
       }));
     root.querySelectorAll(".lg").forEach((el) =>
@@ -941,55 +1095,66 @@ class DeyePowerChartCard extends HTMLElement {
         else this._hidden.add(k);
         this._render();
       }));
+    const out = root.querySelector("[data-zoom-out]");
+    if (out) out.addEventListener("click", () => { this._win = null; this._render(); });
 
     const svg = root.querySelector("svg");
     const hit = root.querySelector(".hit");
-    const cross = root.querySelector(".cross");
-    const tip = root.querySelector(".tip");
-    const marks = root.querySelectorAll(".mk");
     if (!svg || !hit) return;
-    const hide = () => {
-      cross.style.display = "none";
-      tip.style.display = "none";
-      marks.forEach((m) => { m.style.display = "none"; });
-    };
-    const show = (k) => {
-      const v = this._view;
-      const data = this._data;
-      if (!data || k < 0 || k >= v.n) return hide();
-      const rows = [];
-      let any = false;
-      marks.forEach((m) => {
-        const s = CHART_SERIES.find((x) => x.key === m.dataset.k);
-        const val = data.buckets[s.key][k];
-        if (val === null || val === undefined) { m.style.display = "none"; return; }
-        any = true;
-        m.style.display = "";
-        m.setAttribute("cx", v.xOf(k).toFixed(1));
-        m.setAttribute("cy", (s.pct ? v.yR(val) : v.yL(val / 1000)).toFixed(1));
-        rows.push(`<div><i style="background:${CHART_COLORS[s.key]}"></i>${this._esc(names[s.key])}: ${this._esc(this._fmtVal(val, s.pct))}</div>`);
-      });
-      if (!any) return hide();
-      const x = v.xOf(k);
-      cross.setAttribute("x1", x.toFixed(1));
-      cross.setAttribute("x2", x.toFixed(1));
-      cross.style.display = "";
-      const t = new Date(v.startMs + k * CHART_STEP + CHART_STEP / 2);
-      const hm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
-      tip.innerHTML = `<b>${hm}</b>${rows.join("")}`;
-      tip.style.display = "block";
-      tip.style.left = `${((x / CHART_W) * 100).toFixed(1)}%`;
-      tip.style.transform = x > CHART_W * 0.55 ? "translateX(calc(-100% - 10px))" : "translateX(10px)";
-    };
-    const move = (ev) => {
+    const plotW = CHART_W - CHART_M.l - CHART_M.r;
+    const relX = (ev) => {
       const r = svg.getBoundingClientRect();
-      if (!r.width) return;
-      show(this._idxAt(((ev.clientX - r.left) / r.width) * CHART_W));
+      return r.width ? ((ev.clientX - r.left) / r.width) * CHART_W : null;
     };
-    hit.addEventListener("pointermove", move);
-    hit.addEventListener("pointerdown", move);
-    hit.addEventListener("pointerleave", hide);
-    hit.addEventListener("pointercancel", hide);
+    let down = null;
+
+    hit.addEventListener("pointerdown", (ev) => {
+      down = { x: ev.clientX, t0: this._win ? this._win.t0 : 0, moved: false };
+      if (hit.setPointerCapture) { try { hit.setPointerCapture(ev.pointerId); } catch (err) { /* ignore */ } }
+      if (!this._win) {
+        const rx = relX(ev);
+        if (rx !== null) this._showTip(this._idxAt(rx));
+      }
+    });
+
+    hit.addEventListener("pointermove", (ev) => {
+      if (down && this._win) {
+        const dx = ev.clientX - down.x;
+        if (Math.abs(dx) > 4) down.moved = true;
+        if (down.moved) {
+          const r = svg.getBoundingClientRect();
+          if (!r.width) return;
+          this._drag = true;
+          const msPerPx = this._win.len / ((r.width * plotW) / CHART_W);
+          this._hideTip();
+          this._setT0(down.t0 - dx * msPerPx);
+        }
+        return;
+      }
+      const rx = relX(ev);
+      if (rx !== null) this._showTip(this._idxAt(rx));
+    });
+
+    hit.addEventListener("pointerup", (ev) => {
+      const d = down;
+      down = null;
+      this._drag = false;
+      if (hit.releasePointerCapture) { try { hit.releasePointerCapture(ev.pointerId); } catch (err) { /* ignore */ } }
+      if (!d || d.moved) return;
+      const rx = relX(ev);
+      if (rx === null) return;
+      const now = Date.now();
+      if (this._tap && now - this._tap.t < 320 && Math.abs(ev.clientX - this._tap.x) < 30) {
+        this._tap = null;
+        this._toggleZoom(rx);
+      } else {
+        this._tap = { t: now, x: ev.clientX };
+        if (this._win) this._showTip(this._idxAt(rx));
+      }
+    });
+
+    hit.addEventListener("pointerleave", () => { if (!down) this._hideTip(); });
+    hit.addEventListener("pointercancel", () => { down = null; this._drag = false; this._hideTip(); });
   }
 }
 
