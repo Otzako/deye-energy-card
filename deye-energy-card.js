@@ -607,8 +607,8 @@ const CHART_LABELS = {
 const CHART_STEP = 5 * 60 * 1000;
 const CHART_DAY = 24 * 3600 * 1000;
 const CHART_W = 400;
-const CHART_H = 160;
-const CHART_M = { l: 38, r: 34, t: 20, b: 22 };
+const CHART_H = 164;
+const CHART_M = { l: 38, r: 34, t: 24, b: 22 };
 
 function chartBuckets(points, startMs, endMs, step) {
   const n = Math.max(0, Math.ceil((endMs - startMs) / step));
@@ -965,7 +965,7 @@ class DeyePowerChartCard extends HTMLElement {
     const L = this._L();
     const e = (s) => this._esc(s);
     const names = this._names();
-    const title = this._c.title !== undefined ? this._c.title : L.title;
+    const title = this._c.title || "";
     const start = this._dayStart();
     const dateLabel = new Intl.DateTimeFormat(this._loc(), { day: "2-digit", month: "2-digit", year: "numeric" }).format(start);
     const legend = CHART_SERIES.filter((s) => this._c[s.cfg]).map((s) =>
@@ -987,8 +987,10 @@ class DeyePowerChartCard extends HTMLElement {
         .nav button[disabled] { opacity: 0.3; cursor: default; pointer-events: none; }
         .nav ha-icon { --mdc-icon-size: 20px; }
         .nav .dt { min-width: 84px; text-align: center; }
-        .nav .zm { align-items: center; gap: 4px; border-radius: 14px; padding: 3px 10px 3px 6px; margin-right: 6px; font-size: 12px;
-                   color: var(--primary-text-color); background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); }
+        .zm { all: unset; cursor: pointer; position: absolute; top: 0; right: 8.5%; z-index: 1; display: flex; align-items: center;
+              gap: 3px; padding: 1px 8px 1px 4px; border-radius: 12px; font-size: 11px; line-height: 16px;
+              color: var(--primary-text-color); background: color-mix(in srgb, var(--primary-text-color) 10%, transparent); }
+        .zm ha-icon { --mdc-icon-size: 15px; }
         .lgs { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 6px; font-size: 12px; }
         .lg { cursor: pointer; display: flex; align-items: center; gap: 5px; color: var(--primary-text-color); user-select: none; }
         .lg i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
@@ -1012,7 +1014,6 @@ class DeyePowerChartCard extends HTMLElement {
         <div class="top">
           ${title ? `<div class="title">${e(title)}</div>` : ""}
           <div class="nav">
-            ${zoomBtn}
             <button data-nav="-1" aria-label="${e(L.prev)}"><ha-icon icon="mdi:chevron-left"></ha-icon></button>
             <span class="dt">${e(dateLabel)}</span>
             <button data-nav="1" aria-label="${e(L.next)}"${today ? " disabled" : ""}><ha-icon icon="mdi:chevron-right"></ha-icon></button>
@@ -1024,6 +1025,7 @@ class DeyePowerChartCard extends HTMLElement {
             <g class="plot"></g>
             <rect class="hit" x="${CHART_M.l}" y="${CHART_M.t}" width="${CHART_W - CHART_M.l - CHART_M.r}" height="${CHART_H - CHART_M.t - CHART_M.b}" fill="transparent"/>
           </svg>
+          ${zoomBtn}
           <div class="tip"></div>
           <div class="ov"></div>
         </div>
