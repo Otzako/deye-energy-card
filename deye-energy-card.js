@@ -385,6 +385,9 @@ class DeyeEnergyCard extends HTMLElement {
       else gridAccent = this._heat(0.5);
     }
 
+    const gridDown = (this._st("grid_status") || {}).state === "off";
+    if (gridDown) gridAccent = this._heat(1);
+
     const lp = this._num("load_power");
     const loadLimit = this._limit(c.load_limit);
     const loadAccent = lp !== null && loadLimit ? this._heat(lp / loadLimit) : "";
@@ -424,7 +427,7 @@ class DeyeEnergyCard extends HTMLElement {
       const tileStyle = accent ? ` style="--tile-accent:${accent}"` : "";
       const subEntity = subKey && c[subKey] ? ` data-entity="${e(c[subKey])}"` : "";
       const subHtml = sub ? `<div class="s"${subEntity}>${e(sub)}</div>` : "";
-      parts.push(`<div class="tile${accent ? " mode" : ""}${isOpen ? " open" : ""}"${tileStyle}${tileEntity}>
+      parts.push(`<div class="tile${accent ? " mode" : ""}${isOpen ? " open" : ""}${node === "grid" && gridDown ? " down" : ""}"${tileStyle}${tileEntity}>
         <div class="lb"><ha-icon icon="${icon}"></ha-icon><span class="nm">${e(name)}</span>
           <button class="tg" data-toggle="${node}" aria-label="${e(name)}" aria-expanded="${isOpen}"><ha-icon icon="${isOpen ? "mdi:chevron-up" : "mdi:chevron-down"}"></ha-icon></button></div>
         <div class="v">${this._fmt(key, 0)}</div>
@@ -484,6 +487,11 @@ class DeyeEnergyCard extends HTMLElement {
         .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
         .tile { border-radius: 8px; padding: 10px 12px; cursor: pointer;
                 background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+        .tile { position: relative; overflow: hidden; }
+        .tile.down::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0.85;
+          background:
+            linear-gradient(to top right, transparent calc(50% - 1px), var(--tile-accent) calc(50% - 1px), var(--tile-accent) calc(50% + 1px), transparent calc(50% + 1px)),
+            linear-gradient(to bottom right, transparent calc(50% - 1px), var(--tile-accent) calc(50% - 1px), var(--tile-accent) calc(50% + 1px), transparent calc(50% + 1px)); }
         .tile.mode { background: color-mix(in srgb, var(--tile-accent) 16%, transparent); }
         .tile.mode .v { color: var(--tile-accent); }
         .v { font-size: 22px; font-weight: 500; line-height: 1.3; }
